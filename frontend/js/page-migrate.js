@@ -19,10 +19,12 @@ async function boot() {
 
   loadWindow(direction);
   loadLicenses(ids, direction);
+  loadAgents(ids, direction);
   loadTamper(ids, direction);
   loadKnownIssues(ids, direction);
   document.getElementById("window-recheck").addEventListener("click", () => loadWindow(direction));
   document.getElementById("license-recheck").addEventListener("click", () => loadLicenses(ids, direction));
+  document.getElementById("agents-recheck").addEventListener("click", () => loadAgents(ids, direction));
   document.getElementById("tamper-recheck").addEventListener("click", () => loadTamper(ids, direction));
   document.getElementById("known-issues-recheck").addEventListener("click", () => loadKnownIssues(ids, direction));
 }
@@ -132,6 +134,52 @@ function renderLicenses(res) {
     ${seats}
     ${families ? `<h3 class="check-h3">Products</h3>${families}` : ""}
     <p class="hint check-foot">Product names map loosely to features, so this check warns and never blocks.</p>`;
+}
+
+// ---------- agents and protection packages (read only) ----------
+
+async function loadAgents(ids, direction) {
+  const body = document.getElementById("agents-body");
+  document.getElementById("agents-summary").innerHTML = "";
+  body.innerHTML = `<p class="hint"><span class="spin"></span> Reading the selected devices' agents and packages</p>`;
+  try {
+    const res = await api.post("/api/checks/agents", { endpointIds: ids, direction });
+    renderAgents(res);
+  } catch (err) {
+    body.innerHTML = `<div class="banner banner-err">${escapeHtml(err.message || "Check failed")}</div>`;
+  }
+}
+
+/** The packages the devices arrive on, the receiving tenant's licensed tier, and the old agents by name. */
+function renderAgents(res) {
+  const n = res.warnings.length;
+  document.getElementById("agents-summary").innerHTML = n
+    ? `<span class="tag tag-warn">${n} to check</span>`
+    : `<span class="tag tag-ok">Looks fine</span>`;
+  const warnings = n
+    ? `<ul class="check-warnings">${res.warnings.map((w) => `<li>${icon("alert")}<span>${escapeHtml(w)}</span></li>`).join("")}</ul>`
+    : "";
+  const packages = res.packages.length
+    ? res.packages.map((p) => `${escapeHtml(p.name || p.id || "not read")} (${p.devices})`).join(", ")
+    : "none read";
+  const licensed = res.receivingTier ? `${res.receivingTier.toUpperCase()}: ${res.receivingProducts.join(", ")}` : "no MDR or XDR license found";
+  const old = [...res.oldAgents.map((a) => `${a.hostname}: ${a.why}`), ...res.windows20232.map((h) => `${h}: agent 2023.2`)];
+  const guide = res.windows20232.length
+    ? `<p class="hint"><a href="${escapeHtml(res.migrationGuideUrl)}" target="_blank" rel="noopener">Sophos migration guide</a></p>`
+    : "";
+  const oldList = old.length
+    ? `<h3 class="check-h3">Old agents</h3><ul class="sel-list">${old.slice(0, 10).map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>${old.length > 10 ? `<p class="hint">And ${old.length - 10} more.</p>` : ""}`
+    : "";
+  document.getElementById("agents-body").innerHTML = `
+    ${warnings}
+    ${guide}
+    <dl class="kv-list check-kv">
+      <dt>Arrive on</dt><dd>${packages}</dd>
+      <dt>Destination</dt><dd>${escapeHtml(licensed)}</dd>
+      <dt>Checked</dt><dd>${escapeHtml(new Date(res.checkedAt).toLocaleTimeString())}</dd>
+    </dl>
+    ${oldList}
+    <p class="hint check-foot">A moved device keeps its protection package; the job page can change it once the device has checked in. This check warns and never blocks.</p>`;
 }
 
 // ---------- tamper protection (read only) ----------

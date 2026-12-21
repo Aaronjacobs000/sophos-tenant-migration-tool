@@ -68,8 +68,13 @@ fake.on(SRC, "GET", `/endpoint/v1/endpoints/${DEVICE}`, () => ({ body: { id: DEV
 fake.on(DST, "GET", "/web-filters/v1/site-lists", (req) => page([{ id: "dl-1", name: "Old list", numberOfSites: 1 }], req.query));
 fake.on(DST, "GET", "/endpoint/v1/endpoint-groups", (req) => page([{ id: "dg-fin", name: "Finance", type: "computer" }], req.query));
 fake.on(DST, "GET", "/endpoint/v1/endpoint-groups/dg-fin/endpoints", () => ({ body: { items: [], pages: { size: 500 } } }));
-// The moved device's record on the receiving tenant, for the tamper protection and scan actions.
-fake.on(DST, "GET", "/endpoint/v1/endpoints/new-device", () => ({ body: { id: "new-device", hostname: "WIN10", tamperProtectionEnabled: false, tamperProtectionSupported: true } }));
+// The moved device's record on the receiving tenant, for the tamper protection, scan and package actions.
+fake.on(DST, "GET", "/endpoint/v1/endpoints/new-device", () => ({
+  body: {
+    id: "new-device", hostname: "WIN10", type: "computer", tamperProtectionEnabled: false, tamperProtectionSupported: true,
+    packages: { protection: { assignedId: "XDR", name: "XDR", status: "assigned", available: [{ id: "MDR", name: "MDR" }] } },
+  },
+}));
 
 // AI Defense (Fusion GraphQL): a source policy to copy, and a destination policy to delete. A refused
 // mutation answers 400, as the GraphQL layer does for input it rejects. A copy reads back by ID but is
@@ -140,6 +145,7 @@ const WRITES = {
   "POST /migrate/devices/jobs/:id/group-membership": ["post", "/api/migrate/devices/jobs/local-1/group-membership", { dryRun: false }, seedJob],
   "POST /migrate/devices/jobs/:id/tamper-protection": ["post", "/api/migrate/devices/jobs/local-1/tamper-protection", { dryRun: false, turnOn: true, newPasswords: true, scope: "all" }, seedArrivedJob],
   "POST /migrate/devices/jobs/:id/scan": ["post", "/api/migrate/devices/jobs/local-1/scan", { dryRun: false }, seedArrivedJob],
+  "POST /migrate/devices/jobs/:id/protection-package": ["post", "/api/migrate/devices/jobs/local-1/protection-package", { dryRun: false, packageId: "MDR" }, seedArrivedJob],
 };
 
 // Routes that write nothing to a tenant, with a request to show it, or null
@@ -153,6 +159,7 @@ const LOCAL = {
   "POST /checks/licenses": ["post", "/api/checks/licenses", { endpointIds: [DEVICE] }],
   "POST /checks/tamper-protection": ["post", "/api/checks/tamper-protection", { endpointIds: [DEVICE] }],
   "POST /checks/known-issues": ["post", "/api/checks/known-issues", { endpointIds: [DEVICE] }],
+  "POST /checks/agents": ["post", "/api/checks/agents", { endpointIds: [DEVICE] }],
   "POST /migrate/devices/jobs/:id/credentials": ["post", "/api/migrate/devices/jobs/local-1/credentials", { use: "current" }, seedJob],
   "POST /migrate/devices/jobs/:id/credentials/remove": ["post", "/api/migrate/devices/jobs/local-1/credentials/remove", {}, seedJob],
 };

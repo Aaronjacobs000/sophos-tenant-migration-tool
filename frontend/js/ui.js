@@ -31,6 +31,34 @@ export function plural(n, one, many = `${one}s`) {
 }
 
 /**
+ * A tenant keeps a device's old records (a reinstall or an earlier move leaves
+ * one), and can hold thousands of them for a few hundred live devices. Of the
+ * records with the same hostname and type seen in the last 14 days, each one
+ * last seen more than an hour before the newest is an older record: the device
+ * checks in under its newest, so moving an older one moves nothing.
+ * Returns a Map from each older record's ID to { newestSeenAt, count }.
+ */
+export function olderRecords(records, { now = Date.now(), windowMs = 14 * 86_400_000, marginMs = 3_600_000 } = {}) {
+  const seen = (r) => Date.parse(r.lastSeenAt ?? "");
+  const groups = new Map();
+  for (const r of records) {
+    const host = String(r.hostname ?? "").trim().toLowerCase();
+    if (!host || !Number.isFinite(seen(r)) || now - seen(r) > windowMs) continue;
+    const key = `${r.type ?? ""}|${host}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  const out = new Map();
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const newest = Math.max(...list.map(seen));
+    for (const r of list) {
+      if (newest - seen(r) > marginMs) out.set(r.id, { newestSeenAt: new Date(newest).toISOString(), count: list.length });
+    }
+  }
+  return out;
+}
+
+/**
  * A "more" button that opens a small menu. items: [{ label, icon, danger, attrs }]
  * where attrs is a string of data attributes the page wires up itself.
  */

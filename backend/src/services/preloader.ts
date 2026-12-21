@@ -135,7 +135,8 @@ async function fetchSection(side: TenantLabel, section: SectionId): Promise<void
         items = await listBlockedItems(ctx.client, ctx.tenantId);
         break;
       case "endpoints":
-        items = await listAllEndpoints(ctx.client, ctx.tenantId);
+        // 500 a page, the API's most: a tenant can hold thousands of old records for a few hundred live devices.
+        items = await listAllEndpoints(ctx.client, ctx.tenantId, { pageSize: 500 });
         break;
     }
     const finishedAt = new Date();
