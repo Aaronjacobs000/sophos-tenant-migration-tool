@@ -4,12 +4,15 @@ import { toast } from "./toast.js";
 import { getCachedSection, refreshSection } from "./preload-client.js";
 import { makeSortable } from "./sortable.js";
 import { icon } from "./icons.js";
+import { olderRecords } from "./ui.js";
 
 const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 
 const state = {
   source: [],
   dest: [],
+  // Older records of a device per side, from olderRecords().
+  older: { source: new Map(), dest: new Map() },
   // Selection is per-side: "source::id" or "dest::id"
   selected: new Set(),
   filters: { source: "", dest: "" },
@@ -56,6 +59,7 @@ async function loadSide(side) {
 }
 
 function renderTable(side) {
+  state.older[side] = olderRecords(state[side]);
   const filter = state.filters[side].toLowerCase();
   const items = state[side]
     .filter((e) => !filter || (e.hostname || "").toLowerCase().includes(filter))
@@ -78,7 +82,11 @@ function renderTable(side) {
     const os = ep.os ? `${ep.os.name || ep.os.platform || ""}`.trim() : "";
     const ips = (ep.ipv4Addresses || []).slice(0, 2).join(", ") || "-";
     const person = ep.associatedPerson?.name || ep.associatedPerson?.viaLogin || "";
-    const seen = stale ? staleTag(ep) : `<span class="hint">${ep.lastSeenAt ? fmtRelative(ep.lastSeenAt) : "never"}</span>`;
+    const older = state.older[side].get(ep.id);
+    const olderTag = older
+      ? ` <span class="tag tag-warn" title="${escAttr(`${older.count} records named ${ep.hostname} were seen in the last 14 days, the newest ${fmtRelative(older.newestSeenAt)}. The device checks in under its newest record, so moving this one moves nothing.`)}">older</span>`
+      : "";
+    const seen = stale ? staleTag(ep) : `<span class="hint">${ep.lastSeenAt ? fmtRelative(ep.lastSeenAt) : "never"}</span>${olderTag}`;
     const serverTag = ep.type === "server" || ep.os?.isServer ? `<span class="tag tag-muted">server</span>` : "";
     return `
       <tr class="${[stale ? "is-stale" : "", checked ? "selected" : ""].filter(Boolean).join(" ")}">
@@ -189,6 +197,8 @@ function renderBasket() {
     ).length;
     const parts = [`<strong>${count}</strong> selected`];
     if (stale) parts.push(`${stale} stale excluded`);
+    const older = [...state.selected].filter((k) => k.startsWith(`${side}::`) && state.older[side].has(k.slice(side.length + 2))).length;
+    if (older) parts.push(`<span class="tag tag-warn">${older} older record${older === 1 ? "" : "s"}</span>`);
     parts.push(side === "source" ? "source to destination" : "destination back to source");
     html = parts.join(" · ");
   }
