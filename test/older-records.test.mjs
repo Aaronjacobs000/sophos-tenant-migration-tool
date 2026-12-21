@@ -42,3 +42,10 @@ test("the Endpoints page tags older records and counts the selected ones in the 
   assert.match(js, /fmtRelative\(ep\.lastSeenAt\) : "never"\}<\/span>\$\{olderTag\}/);
   assert.match(js, /older record\$\{older === 1 \? "" : "s"\}/);
 });
+
+test("the device details show the group the API returns, not fields it doesn't have", async () => {
+  for (const file of ["page-endpoints.js", "page-search.js"]) {
+    const js = await readFile(new URL(`../frontend/js/${file}`, import.meta.url), "utf8");
+    assert.match(js, /esc\(ep\.group\?\.name \|\| ep\.groupName \|\| "none"\)/, file);
+  }
+});

@@ -262,7 +262,7 @@ function showDetail(ep) {
           <dt>Tamper protection</dt><dd>${ep.tamperProtectionEnabled ? "enabled" : "disabled"}</dd>
           <dt>Isolation</dt><dd>${esc(ep.isolation?.status || "none")}</dd>
           <dt>Lockdown</dt><dd>${esc(ep.lockdown?.status || "none")}</dd>
-          <dt>Group</dt><dd>${esc(ep.groupName || "none")} ${ep.groupId ? `<code>${esc(ep.groupId)}</code>` : ""}</dd>
+          <dt>Group</dt><dd>${esc(ep.group?.name || ep.groupName || "none")} ${ep.group?.id || ep.groupId ? `<code>${esc(ep.group?.id || ep.groupId)}</code>` : ""}</dd>
           <dt>Last seen</dt><dd>${ep.lastSeenAt ? new Date(ep.lastSeenAt).toLocaleString() : "never"}</dd>
         </dl>
         <h3>Assigned products</h3>
