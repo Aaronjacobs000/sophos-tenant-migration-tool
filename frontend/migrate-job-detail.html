@@ -69,6 +69,27 @@
         <div id="membership-body"><div class="empty-state">Available once devices have moved.</div></div>
       </section>
 
+      <section class="panel-card" id="package-card">
+        <div class="card-head">
+          <h2><span data-icon="ticket"></span>Protection package</h2>
+          <span id="package-summary"></span>
+          <span class="spacer"></span>
+          <button id="package-preview" class="btn btn-small" data-action="package-preview">Preview</button>
+          <button id="package-apply" class="btn btn-small btn-primary" data-action="package-apply" disabled>Apply</button>
+        </div>
+        <p class="card-sub">A moved device arrives on the protection package it had at the sending tenant, whatever the
+          receiving tenant is licensed for, and Sophos counts it against the license for that package. This sets the
+          package you pick on devices that have checked in and list it as available.</p>
+        <div class="tamper-options">
+          <label class="tamper-scope">Package
+            <select id="package-choice" data-package-option disabled>
+              <option value="">Pick a package</option>
+            </select>
+          </label>
+        </div>
+        <div id="package-body"><div class="empty-state">Available once devices have checked in.</div></div>
+      </section>
+
       <section class="panel-card" id="scan-card">
         <div class="card-head">
           <h2><span data-icon="search"></span>Scan arrived devices</h2>

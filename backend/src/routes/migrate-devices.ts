@@ -14,6 +14,9 @@
  *          protection on and make new passwords on arrived devices
  *          ({ dryRun, turnOn, newPasswords, scope: "all" or "was-on" })
  *   POST   /api/migrate/devices/jobs/:id/scan             scan arrived devices ({ dryRun })
+ *   POST   /api/migrate/devices/jobs/:id/protection-package  set the
+ *          protection package on arrived devices ({ dryRun, packageId }; a
+ *          preview with packageId null lists each device's package)
  *
  * Jobs are checked with their own tenants and stored credentials
  * (services/job-access.ts), so only starting a job needs the tool's current
@@ -30,7 +33,7 @@ import {
 } from "../services/device-migrator.js";
 import { listJobs, getJob } from "../services/migration-store.js";
 import { restoreGroupMembership, JobNotFoundError } from "../services/group-membership.js";
-import { scanArrivedDevices, tamperProtectionAction } from "../services/arrival-actions.js";
+import { isPackageId, protectionPackageAction, scanArrivedDevices, tamperProtectionAction } from "../services/arrival-actions.js";
 import { attachCredentials, removeCredentials, nameUnnamedTenants, AttachError, JobAccessError } from "../services/job-access.js";
 import { nextCheckDelayMs } from "../services/job-progress.js";
 import { publicJob, type PublicJob } from "../services/job-view.js";
@@ -339,6 +342,29 @@ migrateDevicesRouter.post("/migrate/devices/jobs/:id/scan", jsonOnly, async (req
       return;
     }
     res.json(await scanArrivedDevices(req.params.id!, { dryRun: req.body.dryRun }));
+  } catch (err) {
+    if (!actionError(err, res)) next(err);
+  }
+});
+
+/**
+ * The protection package on the devices that have arrived. dryRun must be
+ * stated in JSON. A preview may leave packageId null to list each device's
+ * package and the choices; a run needs a package ID.
+ */
+migrateDevicesRouter.post("/migrate/devices/jobs/:id/protection-package", jsonOnly, async (req, res, next) => {
+  try {
+    const b = req.body ?? {};
+    if (typeof b.dryRun !== "boolean") {
+      res.status(400).json({ error: "bad_request", message: "dryRun (true or false) is required" });
+      return;
+    }
+    const packageId = b.packageId ?? null;
+    if (packageId === null ? !b.dryRun : !isPackageId(packageId)) {
+      res.status(400).json({ error: "bad_request", message: "packageId must be one of the packages the preview lists" });
+      return;
+    }
+    res.json(await protectionPackageAction(req.params.id!, { dryRun: b.dryRun, packageId }));
   } catch (err) {
     if (!actionError(err, res)) next(err);
   }

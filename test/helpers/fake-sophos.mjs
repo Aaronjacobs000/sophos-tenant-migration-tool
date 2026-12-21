@@ -218,9 +218,14 @@ export function page(items, query = {}, size = 100) {
  *   - POST /endpoint/v1/endpoints/scans takes 1 to 500 IDs.
  *   - GET /endpoint/v1/endpoints/{id}/tamper-protection has the password and
  *     previousPasswords with invalidatedAt.
+ *   - PATCH /endpoint/v1/settings/assigned-software/packages takes a computer
+ *     and a server section of 1 to 1000 IDs each and answers 200 with
+ *     `updated` and `errors` ({ id, code }), as the Sophos guide shows. A
+ *     record's packages.protection lists what it can move to under
+ *     `available`, not the package it has (measured 21/12/2026).
  * Controls: `global` (the tenant's setting), `neverApply` (IDs answered
- * "requested" whose record never changes), `refuse` (ID to errorCode),
- * `answer` (replace the next answer, for a 500 or a 400).
+ * "requested" or "updated" whose record never changes), `refuse` (ID to
+ * errorCode), `answer` (replace the next answer, for a 500 or a 400).
  */
 export function endpointActions(fake, tenant, records) {
   const ctl = {
@@ -232,6 +237,7 @@ export function endpointActions(fake, tenant, records) {
     answer: null,
     tamperCalls: [],
     scanCalls: [],
+    packageCalls: [],
   };
   let n = 0;
   const password = (id) => {
@@ -297,6 +303,44 @@ export function endpointActions(fake, tenant, records) {
   fake.on(tenant, "POST", "/endpoint/v1/endpoints/scans", (req) => {
     ctl.scanCalls.push(req.body);
     return bulk(req, 500, () => {});
+  });
+  const applyPackage = (id, pkg) => {
+    const slot = ctl.records.get(id).packages.protection;
+    const choice = slot.available.find((a) => a.id === pkg);
+    slot.available = [...slot.available.filter((a) => a.id !== pkg), ...(slot.assignedId ? [{ id: slot.assignedId, name: slot.name }] : [])];
+    slot.assignedId = pkg;
+    slot.name = choice?.name ?? pkg;
+  };
+  fake.on(tenant, "PATCH", "/endpoint/v1/settings/assigned-software/packages", (req) => {
+    ctl.packageCalls.push(req.body);
+    const sections = Object.entries(req.body ?? {});
+    for (const [type, sec] of sections) {
+      if (!["computer", "server"].includes(type) || !Array.isArray(sec?.ids) || sec.ids.length < 1 || sec.ids.length > 1000 || typeof sec.protectionAssignedId !== "string") {
+        return { status: 400, body: { error: "badRequest", message: `Value of '${type}' was rejected` } };
+      }
+    }
+    if (ctl.answer) {
+      const a = ctl.answer;
+      ctl.answer = null;
+      if (a.apply) for (const [, sec] of sections) for (const id of sec.ids) if (ctl.records.has(id)) applyPackage(id, sec.protectionAssignedId);
+      return a.apply ? a.response : a;
+    }
+    const updated = [];
+    const errors = [];
+    for (const [type, sec] of sections) {
+      for (const id of sec.ids) {
+        const rec = ctl.records.get(id);
+        if (!rec) errors.push({ id, code: "ENDPOINT_NOT_FOUND" });
+        else if (rec.type !== type) errors.push({ id, code: `No device found of type:${type}` });
+        else if (ctl.refuse.has(id)) errors.push({ id, code: ctl.refuse.get(id) });
+        else if (!(rec.packages?.protection?.available ?? []).some((x) => x.id === sec.protectionAssignedId)) errors.push({ id, code: "INVALID_PACKAGE_ID" });
+        else {
+          updated.push(id);
+          if (!ctl.neverApply.has(id)) applyPackage(id, sec.protectionAssignedId);
+        }
+      }
+    }
+    return { status: 200, body: { updated, ...(errors.length ? { errors } : {}) } };
   });
   return ctl;
 }

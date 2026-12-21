@@ -21,10 +21,21 @@
  * Sophos only says a scan was requested; a scan that runs shows as an event
  * on the device.
  *
+ * Protection package. A moved device arrives on the protection package the
+ * sending tenant had assigned (XDR, say), whatever the receiving tenant is
+ * licensed for (MDR, say), and Sophos counts it against the license for that
+ * package (seen live on 21/12/2026). This sets the package the user picks:
+ *   PATCH /endpoint/v1/settings/assigned-software/packages
+ *     { computer: { ids, protectionAssignedId } } or { server: { ... } },
+ *     at most 1000 IDs a section
+ * only on arrived devices whose record (view=full) lists that package as
+ * available, then reads each record back.
+ *
  * A request Sophos answers unclearly is never sent again (sophos-client.ts).
- * For tamper protection the read-back says what happened; a scan can't be
- * read back, so it says where to look. Every request is audited, and both
- * directions work: the receiving tenant is whichever side the job moved to.
+ * For tamper protection and packages the read-back says what happened; a
+ * scan can't be read back, so it says where to look. Every request is
+ * audited, and both directions work: the receiving tenant is whichever side
+ * the job moved to.
  */
 
 import { auditOrWarn } from "./audit-log.js";
@@ -43,6 +54,14 @@ import {
   type BulkEndpointResponse,
 } from "../sophos/api/tamper-protection.js";
 import { MAX_IDS_PER_SCAN_REQUEST, requestScans } from "../sophos/api/scans.js";
+import {
+  availablePackageIds,
+  MAX_IDS_PER_PACKAGE_SECTION,
+  protectionPackage,
+  updateAssignedPackages,
+  type PackageRecord,
+  type PackageUpdateResponse,
+} from "../sophos/api/software-packages.js";
 import type { TenantContext, TenantLabel } from "../sophos/tenant-context.js";
 import type { SophosEndpoint } from "../sophos/types/sophos.js";
 
@@ -171,8 +190,8 @@ function arrival(job: LocalMigrationJob, id: string): { newId: string } | { reas
 }
 
 /** The new records of the arrived devices, by ID, and the reason for any batch that could not be read. */
-async function readRecords(ctx: TenantContext, ids: string[]): Promise<{ byId: Map<string, SophosEndpoint>; unread: Map<string, string> }> {
-  const read = ids.length ? await getEndpointsByIds(ctx.client, ctx.tenantId, ids) : { records: [], failed: [] };
+async function readRecords(ctx: TenantContext, ids: string[], view?: "full"): Promise<{ byId: Map<string, SophosEndpoint>; unread: Map<string, string> }> {
+  const read = ids.length ? await getEndpointsByIds(ctx.client, ctx.tenantId, ids, view ? { view } : {}) : { records: [], failed: [] };
   const byId = new Map(read.records.map((r) => [r.id.toLowerCase(), r]));
   const unread = new Map(read.failed.flatMap((f) => f.ids.map((id) => [id.toLowerCase(), f.error] as const)));
   return { byId, unread };
@@ -490,4 +509,218 @@ export async function scanArrivedDevices(localJobId: string, req: { dryRun: bool
 
   const counts = Object.fromEntries(SCAN_STATUSES.map((s) => [s, rows.filter((r) => r.status === s).length])) as Record<ScanRowStatus, number>;
   return { localJobId, dryRun: req.dryRun, receivingSide: side, receivingName: name, rows, counts };
+}
+
+// ---------------------------------------------------------------------------
+// Protection package
+// ---------------------------------------------------------------------------
+
+export type PackageRowStatus =
+  | "current"
+  | "will-change"
+  | "changed"
+  | "requested"
+  | "failed"
+  | "already-set"
+  | "not-available"
+  | "not-arrived"
+  | "not-found";
+
+export const PACKAGE_STATUSES: PackageRowStatus[] = [
+  "current", "will-change", "changed", "requested", "failed", "already-set", "not-available", "not-arrived", "not-found",
+];
+
+export interface PackageRow {
+  endpointId: string;
+  hostname: string;
+  newId: string | null;
+  /** computer or server, from the new record. Sophos sets packages for these two only. */
+  type: string | null;
+  /** The protection package on the receiving tenant, read before the action. */
+  before: string | null;
+  beforeName: string | null;
+  /** Read back after the action. */
+  after?: string | null;
+  /** The packages the device can move to. */
+  available: string[];
+  status: PackageRowStatus;
+  message?: string;
+}
+
+/** A package at least one arrived device is on or can move to. */
+export interface PackageOption {
+  id: string;
+  name: string;
+  /** Arrived devices that can move to it. */
+  available: number;
+  /** Arrived devices on it now. */
+  current: number;
+}
+
+export interface PackageActionResult {
+  localJobId: string;
+  dryRun: boolean;
+  receivingSide: TenantLabel;
+  receivingName: string | null;
+  /** The package asked for; null for a preview that only shows each device's package. */
+  packageId: string | null;
+  options: PackageOption[];
+  rows: PackageRow[];
+  counts: Record<PackageRowStatus, number>;
+  notes: string[];
+}
+
+/**
+ * A package ID the tool will send. "All" and "None" are special values to
+ * Sophos, and None removes protection, so neither is taken.
+ */
+export function isPackageId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) && !/^(all|none)$/i.test(value);
+}
+
+export async function protectionPackageAction(localJobId: string, req: { dryRun: boolean; packageId: string | null }): Promise<PackageActionResult> {
+  const packageId = req.packageId;
+  if (packageId !== null && !isPackageId(packageId)) throw new Error(`"${packageId}" is not a package ID the tool sends`);
+  if (!req.dryRun && packageId === null) throw new Error("Pick a package before changing devices");
+  const { job, side, ctx, name, on } = await receivingFor(localJobId);
+
+  const arrived = new Map<string, string>();
+  for (const id of job.endpointIds) {
+    const a = arrival(job, id);
+    if ("newId" in a) arrived.set(id, a.newId);
+  }
+  const records = await readRecords(ctx, [...arrived.values()], "full");
+
+  const options = new Map<string, PackageOption>();
+  const option = (id: string, label: string | undefined) => {
+    const known = options.get(id) ?? { id, name: id, available: 0, current: 0 };
+    if (label && known.name === id) known.name = label;
+    options.set(id, known);
+    return known;
+  };
+
+  const rows: PackageRow[] = job.endpointIds.map((id) => {
+    const hostname = job.endpointHostnames?.[id] || id;
+    const base = { endpointId: id, hostname, newId: arrived.get(id) ?? null, type: null, before: null, beforeName: null, available: [] as string[] };
+    const a = arrival(job, id);
+    if ("reason" in a) return { ...base, status: "not-arrived", message: a.reason };
+    const record = records.byId.get(a.newId.toLowerCase()) as (SophosEndpoint & PackageRecord) | undefined;
+    if (!record) {
+      const unread = records.unread.get(a.newId.toLowerCase());
+      return unread
+        ? { ...base, status: "failed", message: `could not read the new record: ${unread}` }
+        : { ...base, status: "not-found", message: `the new record is not ${on}; it may have been deleted` };
+    }
+    const slot = protectionPackage(record);
+    const available = availablePackageIds(slot);
+    if (slot?.assignedId) option(slot.assignedId, slot.name).current++;
+    for (const choice of slot?.available ?? []) if (choice?.id) option(choice.id, choice.name).available++;
+    const row = { ...base, type: record.type ?? null, before: slot?.assignedId ?? null, beforeName: slot?.name ?? null, available };
+    if (packageId === null) return { ...row, status: "current", ...(slot ? {} : { message: "the record shows no protection package" }) };
+    if (row.before === packageId) return { ...row, status: "already-set", message: "already on it, so nothing is sent" };
+    if (row.type !== "computer" && row.type !== "server") {
+      return { ...row, status: "not-available", message: "Sophos sets packages for computers and servers only" };
+    }
+    if (!available.includes(packageId)) {
+      const why = available.length ? `it can move to ${available.join(", ")} only` : slot ? "Sophos lists no other package for it" : "its record shows no protection package";
+      return { ...row, status: "not-available", message: why };
+    }
+    return { ...row, status: "will-change" };
+  });
+
+  const notes: string[] = [];
+  if (packageId !== null && !rows.some((r) => r.status === "will-change" || r.status === "already-set")) {
+    notes.push(`No arrived device lists ${packageId} as a package it can move to, so nothing would be sent.`);
+  }
+
+  const toSend = rows.filter((r) => r.status === "will-change");
+  if (!req.dryRun && packageId !== null && toSend.length) {
+    const sent = await sendPackages(job, side, ctx, packageId, toSend);
+    await readBackPackages(ctx, packageId, sent);
+    for (const r of toSend) settlePackage(r, sent.get(r)!, packageId);
+  }
+
+  const counts = Object.fromEntries(PACKAGE_STATUSES.map((s) => [s, rows.filter((r) => r.status === s).length])) as Record<PackageRowStatus, number>;
+  const sorted = [...options.values()].sort((x, y) => y.available - x.available || y.current - x.current || x.name.localeCompare(y.name));
+  return { localJobId, dryRun: req.dryRun, receivingSide: side, receivingName: name, packageId, options: sorted, rows, counts, notes };
+}
+
+/** One request per section of up to 1000 devices, computers and servers apart; each is audited. */
+async function sendPackages(job: LocalMigrationJob, side: TenantLabel, ctx: TenantContext, packageId: string, rows: PackageRow[]): Promise<Map<PackageRow, Answer>> {
+  const sent = new Map<PackageRow, Answer>();
+  for (const type of ["computer", "server"] as const) {
+    for (const batch of chunks(rows.filter((r) => r.type === type), MAX_IDS_PER_PACKAGE_SECTION)) {
+      const ids = batch.map((r) => r.newId!);
+      let res: PackageUpdateResponse | undefined;
+      let failure: unknown;
+      try {
+        res = await updateAssignedPackages(ctx.client, ctx.tenantId, { [type]: { ids, protectionAssignedId: packageId } });
+      } catch (err) {
+        failure = err;
+      }
+      const refused = new Map((res?.errors ?? []).map((e) => [String(e.id).toLowerCase(), e.code ?? "error"]));
+      const updated = new Set((res?.updated ?? []).map((id) => String(id).toLowerCase()));
+      for (const r of batch) {
+        const key = r.newId!.toLowerCase();
+        let answer: Answer;
+        if (failure) answer = isUnclearWrite(failure) ? { kind: "unclear", error: failure } : { kind: "refused", message: errMsg(failure) };
+        else if (refused.has(key)) answer = { kind: "refused", message: refused.get(key)! };
+        else if (updated.has(key)) answer = { kind: "accepted" };
+        // Sophos said nothing about this device: the read-back decides.
+        else answer = { kind: "unclear", error: new UnclearWriteError("Sophos's answer did not mention this device", "PATCH") };
+        sent.set(r, answer);
+      }
+      await auditOrWarn({
+        side,
+        tenantId: ctx.tenantId,
+        action: "update",
+        resource: "endpoint-protection-package",
+        ok: !failure && refused.size === 0,
+        ...(failure ? { error: errMsg(failure) } : refused.size ? { error: `${refused.size} device(s) refused` } : {}),
+        detail: { localJobId: job.localJobId, type, ids, protectionAssignedId: packageId, updated: [...updated], errors: res?.errors ?? null },
+      });
+    }
+  }
+  return sent;
+}
+
+/** Reads the records back until every device sent reads the new package, or the waits run out. */
+async function readBackPackages(ctx: TenantContext, packageId: string, sent: Map<PackageRow, Answer>): Promise<void> {
+  const toCheck = [...sent].filter(([, a]) => a.kind !== "refused").map(([r]) => r);
+  if (!toCheck.length) return;
+  for (const ms of readBackDelays()) {
+    await new Promise((res) => setTimeout(res, ms));
+    try {
+      const { byId } = await readRecords(ctx, toCheck.map((r) => r.newId!), "full");
+      for (const r of toCheck) {
+        const rec = byId.get(r.newId!.toLowerCase()) as (SophosEndpoint & PackageRecord) | undefined;
+        if (rec) r.after = protectionPackage(rec)?.assignedId ?? null;
+      }
+    } catch {
+      // A failed read is a miss; the next one may work.
+    }
+    if (toCheck.every((r) => r.after === packageId)) break;
+  }
+}
+
+/** The row's final status, from Sophos's answer and the read-back. */
+function settlePackage(r: PackageRow, answer: Answer, packageId: string): void {
+  if (answer.kind === "refused") {
+    r.status = "failed";
+    r.message = answer.message;
+    return;
+  }
+  if (r.after === packageId) {
+    r.status = "changed";
+    if (answer.kind === "unclear") r.message = foundNote(answer.error, "the package", "on the device's record");
+    return;
+  }
+  const reads = r.after === undefined ? "the read-back could not read the device's record" : `its package still reads ${r.after ?? "none"}`;
+  if (answer.kind === "accepted") {
+    r.status = "requested";
+    r.message = `Sophos accepted it, but ${reads}. ${READ_LAG_CAVEAT}`;
+    return;
+  }
+  r.status = "failed";
+  r.message = `${answer.error.reason.replace(/\.$/, "")}, and ${reads}. ${READ_LAG_CAVEAT} Preview again in a minute: setting the same package again is safe.`;
 }

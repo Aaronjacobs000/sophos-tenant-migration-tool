@@ -22,6 +22,8 @@ export interface ListEndpointsOptions {
   ipAddresses?: string;
   type?: "computer" | "server";
   healthStatus?: string;
+  /** Sophos answers with its "summary" view when none is given; "full" adds the protection package. */
+  view?: "basic" | "summary" | "full";
 }
 
 export async function listEndpoints(
@@ -38,6 +40,7 @@ export async function listEndpoints(
   if (opts.ipAddresses) params.ipAddresses = opts.ipAddresses;
   if (opts.type) params.type = opts.type;
   if (opts.healthStatus) params.healthStatus = opts.healthStatus;
+  if (opts.view) params.view = opts.view;
 
   return client.tenantRequest<SophosEndpointPage>(tenantId, ENDPOINTS_PATH, {
     params,
@@ -81,13 +84,14 @@ export async function getEndpointsByIds(
   client: SophosClient,
   tenantId: string,
   ids: string[],
+  opts: Pick<ListEndpointsOptions, "view"> = {},
 ): Promise<{ records: SophosEndpoint[]; failed: Array<{ ids: string[]; error: string }> }> {
   const records: SophosEndpoint[] = [];
   const failed: Array<{ ids: string[]; error: string }> = [];
   for (let i = 0; i < ids.length; i += MAX_IDS_PER_LIST) {
     const batch = ids.slice(i, i + MAX_IDS_PER_LIST);
     try {
-      records.push(...(await listAllEndpoints(client, tenantId, { ids: batch, pageSize: MAX_IDS_PER_LIST })));
+      records.push(...(await listAllEndpoints(client, tenantId, { ...opts, ids: batch, pageSize: MAX_IDS_PER_LIST })));
     } catch (err) {
       failed.push({ ids: batch, error: err instanceof Error ? err.message : String(err) });
     }

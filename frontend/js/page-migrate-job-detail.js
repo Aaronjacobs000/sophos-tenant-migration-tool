@@ -43,6 +43,7 @@ const state = {
   arrivalPreviewed: false,
   tamperShown: null,
   scanShown: null,
+  packageShown: null,
   rows: new Map(),
   sig: {},
   wallPage: 0,
@@ -58,6 +59,7 @@ function boot() {
   document.addEventListener("click", onAction);
   document.addEventListener("change", onMemberPick);
   document.addEventListener("change", onTamperOption);
+  document.addEventListener("change", onPackageOption);
   showTamperOptions();
   if (new URLSearchParams(window.location.search).get("view") === "wall") setWall(true);
   window.addEventListener("resize", () => {
@@ -188,17 +190,19 @@ function render(job) {
     setHtml("membership-body", `<div class="empty-state">${text}</div>`);
   }
 
-  // The tamper protection and scan previews only read, so they run once devices have checked in.
+  // The tamper protection, scan and package previews only read, so they run once devices have checked in.
   if (!state.arrivalPreviewed && p.arrived > 0 && job.monitor?.state === "ok") {
     state.arrivalPreviewed = true;
     loadTamper(true);
     loadScan(true);
+    loadPackage(true);
   } else if (!state.arrivalPreviewed) {
     const text = p.arrived > 0 && !checkable(job)
       ? "Available once this job's tenants can be checked again."
       : "Available once devices have checked in.";
     setHtml("tamper-body", `<div class="empty-state">${text}</div>`);
     setHtml("scan-body", `<div class="empty-state">${text}</div>`);
+    setHtml("package-body", `<div class="empty-state">${text}</div>`);
   }
   // "Only those with it on at the source" needs the state the job recorded, which jobs from before 0.5.0 lack.
   const scope = document.getElementById("tamper-scope");
@@ -536,6 +540,8 @@ async function onAction(e) {
   if (action === "tamper-apply") return applyTamper();
   if (action === "scan-preview") return loadScan(true);
   if (action === "scan-apply") return applyScan();
+  if (action === "package-preview") return loadPackage(true);
+  if (action === "package-apply") return applyPackage();
   if (action === "goto-tamper") return document.getElementById("tamper-card").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -1041,6 +1047,106 @@ function renderScan(res) {
     <div class="table-wrap">
       <table class="data-table">
         <thead><tr><th>Device</th><th>Status</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <p class="hint check-foot">${res.dryRun ? "Preview only. Nothing was written." : "Each request is in data/audit.log."}</p>`;
+}
+
+// ---------- protection package after arrival ----------
+
+let packageSeq = 0;
+
+/** The package picked in the card, or null before one is picked. */
+function shownPackage() {
+  return document.getElementById("package-choice").value || null;
+}
+
+/** Picking a package previews it, so Set package sends what the table shows. */
+function onPackageOption(e) {
+  if (!e.target.closest("[data-package-option]")) return;
+  if (state.arrivalPreviewed) loadPackage(true);
+}
+
+async function loadPackage(dryRun) {
+  const seq = ++packageSeq;
+  document.getElementById("package-apply").disabled = true;
+  document.getElementById("package-body").innerHTML = `<p class="hint"><span class="spin"></span> ${dryRun ? "Reading the arrived devices' packages" : "Setting the package, then reading it back"}</p>`;
+  try {
+    const packageId = dryRun ? shownPackage() : state.packageShown?.packageId;
+    const res = await api.post(`/api/migrate/devices/jobs/${encodeURIComponent(state.id)}/protection-package`, { dryRun, packageId });
+    if (seq !== packageSeq) return res;
+    state.arrivalPreviewed = true;
+    state.packageShown = res;
+    renderPackage(res);
+    return res;
+  } catch (err) {
+    if (seq === packageSeq) document.getElementById("package-body").innerHTML = `<div class="banner banner-err">${esc(err.message || "Package check failed")}</div>`;
+    return null;
+  }
+}
+
+async function applyPackage() {
+  const shown = state.packageShown;
+  const n = shown?.counts?.["will-change"] ?? 0;
+  if (!n || !shown.packageId) return;
+  const label = shown.options.find((o) => o.id === shown.packageId)?.name || shown.packageId;
+  if (!confirm(`Set the protection package to ${label} on ${n} device${n === 1 ? "" : "s"} on ${shown.receivingName || "the receiving tenant"}?\n\nThis writes to the receiving tenant, and Sophos counts each device against the license for its new package.`)) return;
+  const res = await loadPackage(false);
+  if (!res) return;
+  const bad = (res.counts.failed ?? 0) + (res.counts.requested ?? 0);
+  toast(`Protection package: ${res.counts.changed ?? 0} done${bad ? `, ${bad} to check` : ""}.`, bad ? "err" : "ok");
+}
+
+const PACKAGE_TAG = {
+  current: ["tag-muted", "arrived"],
+  "will-change": ["tag-accent", "will change"],
+  changed: ["tag-ok", "done"],
+  requested: ["tag-warn", "requested"],
+  failed: ["tag-bad", "failed"],
+  "already-set": ["tag-muted", "already on it"],
+  "not-available": ["tag-warn", "not available"],
+  "not-arrived": ["tag-muted", "not arrived"],
+  "not-found": ["tag-warn", "record missing"],
+};
+
+function renderPackage(res) {
+  const select = document.getElementById("package-choice");
+  const picked = res.packageId ?? "";
+  select.innerHTML = [`<option value="">Pick a package</option>`, ...res.options.map((o) =>
+    `<option value="${escAttr(o.id)}"${o.id === picked ? " selected" : ""}${o.available ? "" : " disabled"}>${esc(o.name)} (${o.current} on it, ${o.available} can move to it)</option>`)].join("");
+  select.disabled = res.options.length === 0;
+
+  const c = res.counts;
+  const willChange = c["will-change"] ?? 0;
+  document.getElementById("package-apply").disabled = !res.dryRun || willChange === 0;
+  const parts = [];
+  if (res.dryRun && willChange) parts.push(`<span class="tag tag-accent">${willChange} to change</span>`);
+  if (c.changed) parts.push(`<span class="tag tag-ok">${c.changed} done</span>`);
+  if (c.requested) parts.push(`<span class="tag tag-warn">${c.requested} requested</span>`);
+  if (c.failed) parts.push(`<span class="tag tag-bad">${c.failed} failed</span>`);
+  document.getElementById("package-summary").innerHTML = parts.join(" ");
+
+  const notes = res.notes.length
+    ? `<ul class="check-warnings">${res.notes.map((n) => `<li>${icon("alert")}<span>${esc(n)}</span></li>`).join("")}</ul>`
+    : "";
+  const rows = res.rows.map((r) => {
+    const [cls, label] = PACKAGE_TAG[r.status] ?? ["tag-muted", r.status];
+    const value = r.after !== undefined ? r.after : r.before;
+    const now = r.newId === null || r.status === "not-found" ? `<span class="hint">not read</span>` : value ? esc(value) : `<span class="hint">none</span>`;
+    return `
+      <tr>
+        <td><span class="cell-name">${esc(r.hostname)}</span></td>
+        <td>${r.type ? esc(r.type) : ""}</td>
+        <td>${now}</td>
+        <td><div class="status-stack"><span class="tag ${cls}">${esc(label)}</span>${r.message ? `<span class="hint">${esc(r.message)}</span>` : ""}</div></td>
+      </tr>`;
+  }).join("");
+  document.getElementById("package-body").innerHTML = `
+    ${notes}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Device</th><th>Type</th><th>Package</th><th>Status</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
