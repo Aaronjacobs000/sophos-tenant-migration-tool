@@ -76,10 +76,11 @@
 
       <section class="panel-card">
         <h2>Checks before a move</h2>
-        <p>The Start migration page runs four read-only checks:</p>
+        <p>The Start migration page runs five read-only checks:</p>
         <ul>
           <li>Device Migration setting: whether both tenants allow migration, and when that ends. The tool creates no job while either has it off, and it warns when a window closes within a day, because devices that have not checked in by then will not move.</li>
           <li>Destination licences: free seats against the selected computers and servers, and products the source has that the destination lacks (endpoint and server protection, XDR, MDR, Device Encryption). Product names map loosely to features, so it warns and never blocks.</li>
+          <li>Agents and packages: the protection package each selected device is on, against the destination's MDR or XDR licenses. A moved device keeps its package, and Sophos counts it against the license for that package, so devices on XDR arrive on XDR in a tenant licensed for MDR; set the package on the job page after the move. It also flags old agents, which moved in testing but raised a "Failed to protect computer" alert about an hour later, and Windows agent 2023.2, which Sophos says can't move. It never blocks.</li>
           <li>Tamper protection: the global setting on both tenants, and how many selected devices have it on now. A moved device takes the receiving tenant's setting, so it warns when the receiving tenant has it off. It never blocks.</li>
           <li>Known issues: known Sophos issues that affect a move, from the <a href="https://docs.sophos.com/support/kil/index.html" target="_blank" rel="noopener">Known Issues list</a>. MACEP-11452: a Mac moved through the API to a tenant in another data region only partly migrates, so updates, Live Query and Live Connect fail. When the tenants' regions differ, it warns with the number of selected Macs: after the move, uninstall Sophos from them and reinstall it from the receiving tenant. It never blocks.</li>
         </ul>
@@ -109,6 +110,13 @@
           under the receiving tenant's policies. Sophos only says a scan was requested; a scan that runs shows as an event
           on the device in Sophos Fusion. Many devices scanning at once slows them down, servers especially, so it runs
           only when you confirm.</p>
+      </section>
+
+      <section class="panel-card">
+        <h2>Protection package</h2>
+        <p>The job page's <strong>Protection package</strong> card shows the package each arrived device is on and sets
+          the one you pick, only on devices that list it as available. Preview first; it runs only when you confirm,
+          and reads each device back.</p>
       </section>
 
       <section class="panel-card">
@@ -191,16 +199,16 @@
           <li>Groups, then policies and AI Defense policies, so each can be assigned to the groups with the same names.</li>
           <li>Other exclusions and lists.</li>
           <li>Devices, then group membership from the job page, then clone the policies and copy the AI Defense policies again to add the devices they are assigned to.</li>
-          <li>Tamper protection on the arrived devices from the job page, and a scan if you want one.</li>
+          <li>From the job page: the protection package and tamper protection on the arrived devices, and a scan if you want one.</li>
         </ol>
       </section>
 
       <section class="panel-card">
         <h2>Dry runs</h2>
-        <p>Policies, exclusions, web filtering, AI Defense policies, device migrations, group membership, tamper protection
-          and scans can be previewed first: the <strong>Preview</strong> buttons on the Policies, Compare, Exclusions,
+        <p>Policies, exclusions, web filtering, AI Defense policies, device migrations, group membership, protection
+          packages, tamper protection and scans can be previewed first: the <strong>Preview</strong> buttons on the Policies, Compare, Exclusions,
           Web filtering and AI Defense pages, <strong>Preview (dry run)</strong> on Start migration, and <strong>Preview</strong> on the job page's
-          Group membership card, Tamper protection card and Scan arrived devices card return the plan the server
+          Group membership card, Protection package card, Tamper protection card and Scan arrived devices card return the plan the server
           <em>would</em> carry out without touching the destination.
           A policy preview lists each assignment it would add and each one it can't match, with the reason. Use them
           the first few times until you are comfortable with what gets created.</p>
